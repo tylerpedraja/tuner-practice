@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Violin Intonation Trainer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Chivo:wght@700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero">
+        <h1>Intonation Trainer</h1>
+        <p>Real-time violin pitch feedback with fast response and clean noise filtering.</p>
+      </section>
+
+      <section class="controls card">
+        <button id="startButton" class="start-button">Start Microphone</button>
+
+        <label class="field" for="difficultySelect">
+          Difficulty
+          <select id="difficultySelect">
+            <optgroup label="Easy">
+              <option value="easy-1">Easy 1 (±30 cents)</option>
+              <option value="easy-2">Easy 2 (±26 cents)</option>
+              <option value="easy-3">Easy 3 (±22 cents)</option>
+              <option value="easy-4">Easy 4 (±18 cents)</option>
+              <option value="easy-5">Easy 5 (±14 cents)</option>
+            </optgroup>
+            <optgroup label="Medium">
+              <option value="medium-1">Medium 1 (±12 cents)</option>
+              <option value="medium-2" selected>Medium 2 (±10 cents)</option>
+              <option value="medium-3">Medium 3 (±8 cents)</option>
+              <option value="medium-4">Medium 4 (±6 cents)</option>
+              <option value="medium-5">Medium 5 (±5 cents)</option>
+            </optgroup>
+            <optgroup label="Hard">
+              <option value="hard-1">Hard 1 (±4.5 cents)</option>
+              <option value="hard-2">Hard 2 (±4 cents)</option>
+              <option value="hard-3">Hard 3 (±3.5 cents)</option>
+              <option value="hard-4">Hard 4 (±3 cents)</option>
+              <option value="hard-5">Hard 5 (±2.5 cents)</option>
+            </optgroup>
+          </select>
+        </label>
+
+        <div class="practice-controls">
+          <button id="practiceModeButton" class="secondary-button">Start Practice Mode</button>
+          <button id="evaluateButton" class="secondary-button" disabled>"done"</button>
+        </div>
+      </section>
+
+      <section id="feedbackCard" class="feedback card state-neutral">
+        <div id="sideTuningIndicator" class="side-indicator hidden" aria-hidden="true">
+          <div id="sideTuningFill" class="side-indicator-fill"></div>
+        </div>
+        <p id="practiceStatus" class="practice-status">Practice mode off</p>
+        <div class="status-row">
+          <p id="tuneStatus" class="status">Waiting for input</p>
+          <p id="centsDisplay" class="cents">-- cents</p>
+        </div>
+        <div class="pitch-row">
+          <p id="noteDisplay" class="note">--</p>
+          <p id="freqDisplay" class="freq">-- Hz</p>
+        </div>
+      </section>
+    </main>
+
+    <div id="evaluationPopup" class="evaluation-popup hidden" role="status" aria-live="polite">
+      <span id="evaluationPopupIcon" class="evaluation-popup-icon">✓</span>
+      <span id="evaluationPopupText" class="evaluation-popup-text">pass</span>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

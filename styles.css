@@ -1,0 +1,234 @@
+:root {
+  --bg: #f4f6ef;
+  --panel: #ffffff;
+  --text: #10221a;
+  --muted: #40614f;
+  --accent: #2f8f6b;
+  --ring: rgba(22, 45, 34, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: "Space Grotesk", sans-serif;
+  color: var(--text);
+  background:
+    radial-gradient(circle at 15% 10%, #ffd59f 0%, transparent 40%),
+    radial-gradient(circle at 85% 12%, #d7ffe8 0%, transparent 38%),
+    linear-gradient(150deg, #f4f6ef 0%, #f5efe4 100%);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.app-shell {
+  width: min(920px, 100%);
+  display: grid;
+  gap: 16px;
+}
+
+.hero h1 {
+  margin: 0;
+  font-family: "Chivo", sans-serif;
+  letter-spacing: 0.02em;
+  font-size: clamp(2rem, 5vw, 3.2rem);
+}
+
+.hero p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--ring);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: 0 10px 30px rgba(24, 40, 30, 0.08);
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.start-button {
+  border: 0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(140deg, #2f8f6b, #1f6f53);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.start-button:hover {
+  transform: translateY(-1px);
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.practice-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.secondary-button {
+  border: 1px solid rgba(16, 34, 26, 0.25);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #183328;
+  background: #f3f8f5;
+  cursor: pointer;
+}
+
+.secondary-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+select {
+  width: 100%;
+}
+
+.feedback {
+  position: relative;
+  overflow: hidden;
+  padding-bottom: 34px;
+  transition: none;
+}
+
+.side-indicator {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 12px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(16, 34, 26, 0.07);
+  border: 1px solid rgba(16, 34, 26, 0.2);
+}
+
+.side-indicator::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 2px;
+  height: 18px;
+  transform: translateX(-50%);
+  background: rgba(16, 34, 26, 0.28);
+  border-radius: 999px;
+}
+
+.side-indicator.hidden {
+  display: none;
+}
+
+.side-indicator-fill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(16, 34, 26, 0.2);
+  transition: none;
+}
+
+.practice-status {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.status-row,
+.pitch-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.status {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.cents,
+.freq {
+  margin: 0;
+  color: var(--muted);
+}
+
+.note {
+  margin: 4px 0 0;
+  font-family: "Chivo", sans-serif;
+  font-size: clamp(2rem, 7vw, 4rem);
+  letter-spacing: 0.04em;
+}
+
+.state-neutral {
+  background: #f8faf7;
+}
+
+.evaluation-popup {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(12, 35, 24, 0.18);
+  background: #e7f9ed;
+  color: #14552d;
+  font-weight: 700;
+  box-shadow: 0 10px 24px rgba(16, 34, 26, 0.12);
+  z-index: 1000;
+}
+
+.evaluation-popup.fail {
+  background: #ffe9e9;
+  color: #8d1f1f;
+  border-color: rgba(141, 31, 31, 0.25);
+}
+
+.evaluation-popup.hidden {
+  display: none;
+}
+
+.evaluation-popup-icon {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.evaluation-popup-text {
+  text-transform: lowercase;
+}
+
+@media (max-width: 720px) {
+  .card {
+    padding: 14px;
+  }
+}
