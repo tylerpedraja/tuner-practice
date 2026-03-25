@@ -110,7 +110,7 @@ select {
   position: relative;
   overflow: hidden;
   padding-bottom: 34px;
-  transition: none;
+  transition: background 160ms ease;
 }
 
 .side-indicator {

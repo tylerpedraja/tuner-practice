@@ -4,6 +4,7 @@ const AUDIO_CONFIG = {
   maxFrequency: 1100,
   noiseGate: 0.012,
   noiseGateSmoothingAlpha: 0.18,
+  pitchHysteresisHz: 25,
 };
 
 const DIFFICULTY_MULTIPLIER = 2;
@@ -46,84 +47,47 @@ const DIFFICULTY_LABEL_PREFIX = {
 const IN_TUNE_COLOR = "#58d67b";
 const OUT_OF_TUNE_COLOR = "#e14b4b";
 
+// closeness: 0 = very out of tune, 1 = just outside tolerance
+// Color varies through reds: stays clearly out-of-tune (not green)
+// isSharp: true for sharp (red toward warm), false for flat (red toward cool)
+function getOutOfTuneColor(closeness, isSharp) {
+  // Start: red #e14b4b
+  // Sharp end: warm red-orange #ff5555
+  // Flat end: cool red-purple #c44488
+  const t = closeness; // 0=very out of tune, 1=just outside tolerance
+  
+  if (isSharp) {
+    // Warm: red #e14b4b → light red-orange #ff5555
+    return `rgb(${Math.round(225 + 30 * t)}, ${Math.round(75 + 5 * t)}, ${Math.round(75 + 5 * t)})`;
+  } else {
+    // Cool: red #e14b4b → red-purple #c44488
+    return `rgb(${Math.round(225 - 20 * t)}, ${Math.round(75 - 10 * t)}, ${Math.round(75 + 20 * t)})`;
+  }
+}
+
 const TUNING_JUDGMENT_CONFIG = {
-  // Shared transition delay for UI and scoring state changes.
-  stateChangeDelayMs: 180,
+  // How far pitch must move before we consider it a different note attempt.
+  stateChangeDelayMs: 60,
 };
 
 const SMOOTHING_CONFIG = {
-  alphaStable: 0.22,
-  alphaTransition: 0.5,
-  transitionSemitones: 0.9,
+  alphaStable: 0.8,
+  alphaTransition: 0.85,
+  transitionSemitones: 0.5,
 };
 
-const PRACTICE_DIFFICULTY_ORDER = [
-  "easy-1",
-  "easy-2",
-  "easy-3",
-  "easy-4",
-  "easy-5",
-  "medium-1",
-  "medium-2",
-  "medium-3",
-  "medium-4",
-  "medium-5",
-  "hard-1",
-  "hard-2",
-  "hard-3",
-  "hard-4",
-  "hard-5",
-];
 
-const PRACTICE_CONFIG = {
-  // How far pitch must move before we consider it a different note attempt.
-  noteChangeSemitones: 0.8,
-  // Frames needed to confirm a pitch change before switching note attempts.
-  pitchConfirmationFrames: 3,
-  // Silence window before ending the current note attempt.
-  noteSilenceMs: 420,
-  // Minimum stable time before counting a note as a real attempt.
-  settleMs: 50,
-  // Fraction of in-tune samples needed for a note to pass before fail-over rules.
-  notePassRatio: 0.6,
-  // Round score required to advance difficulty.
-  passScore: 90,
-};
-
-const ADAPTIVE_TIMING_CONFIG = {
-  enabled: true,
-  historySize: 8,
-  settleFactor: 0.28,
-  silenceFactor: 0.72,
-  minSettleMs: 25,
-  maxSettleMs: 90,
-  minSilenceMs: 90,
-  maxSilenceMs: 280,
-};
-
-const VOICE_CONFIG = {
-  evaluateWord: "done",
-  restartDelayMs: 250,
-};
-
-const SpeechRecognitionApi = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 const startButton = document.getElementById("startButton");
 const difficultySelect = document.getElementById("difficultySelect");
-const practiceModeButton = document.getElementById("practiceModeButton");
-const evaluateButton = document.getElementById("evaluateButton");
 
 const feedbackCard = document.getElementById("feedbackCard");
-const practiceStatus = document.getElementById("practiceStatus");
 const tuneStatus = document.getElementById("tuneStatus");
 const centsDisplay = document.getElementById("centsDisplay");
 const noteDisplay = document.getElementById("noteDisplay");
 const freqDisplay = document.getElementById("freqDisplay");
 const sideTuningIndicator = document.getElementById("sideTuningIndicator");
 const sideTuningFill = document.getElementById("sideTuningFill");
-const evaluationPopup = document.getElementById("evaluationPopup");
-const evaluationPopupIcon = document.getElementById("evaluationPopupIcon");
-const evaluationPopupText = document.getElementById("evaluationPopupText");
 
 let audioContext;
 let analyser;
@@ -131,23 +95,12 @@ let source;
 let timeDomainBuffer;
 let animationFrameId;
 let smoothedMidi = null;
-let hasLockedPitch = false;
-let practiceModeEnabled = false;
-let practiceDifficultyIndex = 0;
-let practiceResults = [];
-let currentPracticeNote = null;
-let pendingPracticeNote = null;
+let lockedMidi = null;
+let lastDetectedHz = null;
 let stabilizedTuningState = null;
 let pendingTuningState = null;
 let pendingTuningSinceMs = 0;
-let speechRecognition = null;
-let speechRecognitionRunning = false;
-let speechRecognitionStopRequested = false;
-let evaluationPopupTimeoutId;
-let recentCountedDurationsMs = [];
 let smoothedRms = 0;
-let pendingChangeMidi = null;
-let pitchChangeCounter = 0;
 
 initializeDifficultyLabels();
 
@@ -161,11 +114,29 @@ startButton.addEventListener("click", async () => {
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
+        channelCount: 1,
         latency: 0,
       },
     });
 
-    audioContext = new AudioContext({ latencyHint: "interactive" });
+    // On iOS Safari the OS-level voice-processing unit can persist even when
+    // the constraints above are set.  Re-applying them directly on the track
+    // is the most reliable way to force raw microphone input on iPhone.
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) {
+      try {
+        await audioTrack.applyConstraints({
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        });
+      } catch (_) {
+        // applyConstraints is best-effort; proceed regardless.
+      }
+    }
+
+    audioContext = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
     source = audioContext.createMediaStreamSource(stream);
     analyser = audioContext.createAnalyser();
     analyser.fftSize = AUDIO_CONFIG.fftSize;
@@ -185,76 +156,34 @@ startButton.addEventListener("click", async () => {
   }
 });
 
-practiceModeButton.addEventListener("click", () => {
-  if (practiceModeEnabled) {
-    stopPracticeMode();
-    return;
-  }
-
-  startPracticeMode();
-});
-
-evaluateButton.addEventListener("click", () => {
-  if (!practiceModeEnabled) {
-    return;
-  }
-
-  finalizeCurrentPracticeNote();
-
-  if (practiceResults.length === 0) {
-    practiceStatus.textContent = "No notes captured yet. Play a few notes, then click \"done\".";
-    return;
-  }
-
-  const passedNotes = practiceResults.filter((value) => value).length;
-  const score = (passedNotes / practiceResults.length) * 100;
-  const scoreText = `${passedNotes}/${practiceResults.length} (${score.toFixed(0)}%)`;
-
-  if (score >= PRACTICE_CONFIG.passScore) {
-    showEvaluationPopup(true);
-    if (practiceDifficultyIndex < PRACTICE_DIFFICULTY_ORDER.length - 1) {
-      practiceDifficultyIndex += 1;
-      applyPracticeDifficulty();
-      practiceStatus.textContent = `Pass ${scoreText}. Promoted to ${currentDifficultyLabel()}.`;
-    } else {
-      practiceStatus.textContent = `Pass ${scoreText}. Max difficulty cleared.`;
-    }
-  } else {
-    showEvaluationPopup(false);
-    practiceStatus.textContent = `Score ${scoreText}. Repeat ${currentDifficultyLabel()}.`;
-  }
-
-  resetPracticeRound();
-});
-
 function runPitchLoop() {
   analyser.getFloatTimeDomainData(timeDomainBuffer);
-  const now = performance.now();
 
   const rms = getSmoothedRms(calculateRMS(timeDomainBuffer));
   const gate = AUDIO_CONFIG.noiseGate;
 
   if (rms < gate) {
-    maybeFinalizePracticeNoteBySilence(now);
-    if (!hasLockedPitch) {
+    // Below noise gate: hold the last locked note, or show idle if no lock yet
+    if (lockedMidi === null) {
       setIdleFeedback("Listening...");
-    } else {
-      tuneStatus.textContent = "Hold";
+    } else if (lastDetectedHz !== null) {
+      // Use last detected pitch for real-time feedback, but locked MIDI for note name
+      renderPitchFeedback(lastDetectedHz, lockedMidi);
     }
   } else {
     const pitch = detectPitchAutocorrelation(timeDomainBuffer, audioContext.sampleRate);
     if (pitch) {
       const smoothedFrequency = getSmoothedFrequency(pitch);
-      const feedback = renderPitchFeedback(smoothedFrequency);
-      recordPracticeSample(feedback, now);
-      hasLockedPitch = true;
-    } else {
-      maybeFinalizePracticeNoteBySilence(now);
-      if (!hasLockedPitch) {
-        setIdleFeedback("Listening...");
-      } else {
-        tuneStatus.textContent = "Hold";
-      }
+      lastDetectedHz = smoothedFrequency;
+      const currentMidi = frequencyToMidi(smoothedFrequency);
+      
+      // Always update the locked pitch to current note (no hysteresis)
+      // Only "hold" happens when below noise gate
+      lockedMidi = Math.round(currentMidi);
+      
+      renderPitchFeedback(smoothedFrequency, lockedMidi);
+    } else if (lockedMidi === null) {
+      setIdleFeedback("Listening...");
     }
   }
 
@@ -266,16 +195,14 @@ function setIdleFeedback(statusText) {
   centsDisplay.textContent = "-- cents";
   noteDisplay.textContent = "--";
   freqDisplay.textContent = "-- Hz";
-  feedbackCard.style.backgroundColor = "#f8faf7";
+  feedbackCard.style.background = "#f8faf7";
   sideTuningIndicator.classList.add("hidden");
   resetTuningStateStabilizer();
 }
 
-function renderPitchFeedback(frequency) {
+function renderPitchFeedback(frequency, lockedMidi) {
   const now = performance.now();
-  const midi = frequencyToMidi(frequency);
-  const roundedMidi = Math.round(midi);
-  const targetFrequency = midiToFrequency(roundedMidi);
+  const targetFrequency = midiToFrequency(lockedMidi);
   const cents = 1200 * Math.log2(frequency / targetFrequency);
 
   const tolerance = getToleranceForDifficulty(difficultySelect.value);
@@ -284,24 +211,37 @@ function renderPitchFeedback(frequency) {
   const stabilizedInTune = getStabilizedInTune(rawInTune, now);
 
   let statusText = "In tune";
-  let color = IN_TUNE_COLOR;
+  let cardBackground;
+
+  // t=1 → very out of tune  (tiny sliver at edge, red)
+  // t=0 → just outside tolerance (color fills almost entire card, but still red family)
+  const over = Math.min(Math.max(absCents - tolerance, 0), 50);
+  const t = over / 50;
+  const closeness = 1 - t;
+  const isSharp = cents > 0;
 
   if (stabilizedInTune) {
     statusText = "In tune";
-    color = IN_TUNE_COLOR;
-  } else if (cents > 0) {
+    cardBackground = IN_TUNE_COLOR;
+  } else if (isSharp) {
     statusText = "Sharp";
-    color = OUT_OF_TUNE_COLOR;
+    const col = getOutOfTuneColor(closeness, true);
+    // white region shrinks from 90% → 10% as you approach tolerance
+    const stop = Math.round(10 + 80 * t);
+    cardBackground = `linear-gradient(to right, #f8faf7 ${stop}%, ${col} 100%)`;
   } else {
     statusText = "Flat";
-    color = OUT_OF_TUNE_COLOR;
+    const col = getOutOfTuneColor(closeness, false);
+    // color region grows from 10% → 90% as you approach tolerance
+    const stop = Math.round(90 - 80 * t);
+    cardBackground = `linear-gradient(to right, ${col} 0%, #f8faf7 ${stop}%)`;
   }
 
   tuneStatus.textContent = statusText;
   centsDisplay.textContent = `${cents >= 0 ? "+" : ""}${cents.toFixed(1)} cents`;
-  noteDisplay.textContent = midiToNoteName(roundedMidi);
+  noteDisplay.textContent = midiToNoteName(lockedMidi);
   freqDisplay.textContent = `${frequency.toFixed(2)} Hz`;
-  feedbackCard.style.backgroundColor = color;
+  feedbackCard.style.background = cardBackground;
 
   if (stabilizedInTune) {
     sideTuningIndicator.classList.add("hidden");
@@ -314,14 +254,8 @@ function renderPitchFeedback(frequency) {
 
     sideTuningIndicator.classList.remove("hidden");
     sideTuningFill.style.left = `${fillPosition}%`;
-    sideTuningFill.style.backgroundColor = color;
+    sideTuningFill.style.backgroundColor = getOutOfTuneColor(closeness, isSharp);
   }
-
-  return {
-    roundedMidi,
-    inTune: stabilizedInTune,
-    timestamp: now,
-  };
 }
 
 function getStabilizedInTune(rawInTune, now) {
@@ -357,152 +291,6 @@ function resetTuningStateStabilizer() {
   pendingTuningSinceMs = 0;
 }
 
-function startPracticeMode() {
-  practiceModeEnabled = true;
-  practiceDifficultyIndex = 0;
-  applyPracticeDifficulty();
-  difficultySelect.disabled = true;
-  resetPracticeRound();
-  resetAdaptiveTimingHistory();
-  practiceStatus.textContent = `Practice mode active at ${currentDifficultyLabel()}. Play notes, then click "done".`;
-  practiceModeButton.textContent = "Stop Practice Mode";
-  evaluateButton.disabled = false;
-  startVoiceCommandListening();
-}
-
-function stopPracticeMode() {
-  practiceModeEnabled = false;
-  difficultySelect.disabled = false;
-  resetPracticeRound();
-  resetAdaptiveTimingHistory();
-  practiceStatus.textContent = "Practice mode off";
-  practiceModeButton.textContent = "Start Practice Mode";
-  evaluateButton.disabled = true;
-  stopVoiceCommandListening();
-  hideEvaluationPopup();
-}
-
-function showEvaluationPopup(isPass) {
-  if (!evaluationPopup) {
-    return;
-  }
-
-  if (evaluationPopupTimeoutId) {
-    clearTimeout(evaluationPopupTimeoutId);
-  }
-
-  evaluationPopup.classList.remove("hidden", "fail");
-  if (isPass) {
-    evaluationPopupIcon.textContent = "✓";
-    evaluationPopupText.textContent = "pass";
-  } else {
-    evaluationPopup.classList.add("fail");
-    evaluationPopupIcon.textContent = "✕";
-    evaluationPopupText.textContent = "fail";
-  }
-
-  evaluationPopupTimeoutId = setTimeout(() => {
-    hideEvaluationPopup();
-  }, 1500);
-}
-
-function hideEvaluationPopup() {
-  if (!evaluationPopup) {
-    return;
-  }
-
-  evaluationPopup.classList.add("hidden");
-}
-
-function initializeVoiceRecognition() {
-  if (!SpeechRecognitionApi || speechRecognition) {
-    return;
-  }
-
-  speechRecognition = new SpeechRecognitionApi();
-  speechRecognition.lang = "en-US";
-  speechRecognition.continuous = true;
-  speechRecognition.interimResults = false;
-
-  speechRecognition.addEventListener("start", () => {
-    speechRecognitionRunning = true;
-  });
-
-  speechRecognition.addEventListener("end", () => {
-    speechRecognitionRunning = false;
-    if (practiceModeEnabled && !speechRecognitionStopRequested) {
-      setTimeout(() => {
-        startVoiceCommandListening();
-      }, VOICE_CONFIG.restartDelayMs);
-    }
-  });
-
-  speechRecognition.addEventListener("result", (event) => {
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      if (!event.results[i].isFinal) {
-        continue;
-      }
-      const transcript = event.results[i][0].transcript.toLowerCase();
-      if (hasEvaluateWord(transcript)) {
-        evaluateButton.click();
-        break;
-      }
-    }
-  });
-
-  speechRecognition.addEventListener("error", (event) => {
-    // Ignore transient recognition errors; end handler will restart when appropriate.
-    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-      speechRecognitionStopRequested = true;
-    }
-  });
-}
-
-function hasEvaluateWord(transcript) {
-  const escapedWord = VOICE_CONFIG.evaluateWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const matcher = new RegExp(`\\b${escapedWord}\\b`, "i");
-  return matcher.test(transcript);
-}
-
-function startVoiceCommandListening() {
-  if (!practiceModeEnabled) {
-    return;
-  }
-
-  initializeVoiceRecognition();
-  if (!speechRecognition || speechRecognitionRunning) {
-    return;
-  }
-
-  speechRecognitionStopRequested = false;
-  try {
-    speechRecognition.start();
-  } catch {
-    // Ignore invalid state/start conflicts; end handler retries when needed.
-  }
-}
-
-function stopVoiceCommandListening() {
-  if (!speechRecognition) {
-    return;
-  }
-
-  speechRecognitionStopRequested = true;
-  if (!speechRecognitionRunning) {
-    return;
-  }
-
-  try {
-    speechRecognition.stop();
-  } catch {
-    // Ignore stop conflicts.
-  }
-}
-
-function applyPracticeDifficulty() {
-  difficultySelect.value = PRACTICE_DIFFICULTY_ORDER[practiceDifficultyIndex];
-}
-
 function getToleranceForDifficulty(difficultyKey) {
   return DIFFICULTY_TOLERANCE[difficultyKey] * DIFFICULTY_MULTIPLIER;
 }
@@ -524,203 +312,6 @@ function initializeDifficultyLabels() {
 function formatTolerance(value) {
   const rounded = Math.round(value * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-}
-
-function currentDifficultyLabel() {
-  return difficultySelect.options[difficultySelect.selectedIndex].textContent;
-}
-
-function resetPracticeRound() {
-  practiceResults = [];
-  currentPracticeNote = null;
-  pendingPracticeNote = null;
-  pendingChangeMidi = null;
-  pitchChangeCounter = 0;
-}
-
-function resetAdaptiveTimingHistory() {
-  recentCountedDurationsMs = [];
-}
-
-function clampNumber(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function medianValue(values) {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-
-function getActiveTiming() {
-  if (!ADAPTIVE_TIMING_CONFIG.enabled || recentCountedDurationsMs.length === 0) {
-    return {
-      settleMs: PRACTICE_CONFIG.settleMs,
-      noteSilenceMs: PRACTICE_CONFIG.noteSilenceMs,
-    };
-  }
-
-  const recentMedian = medianValue(recentCountedDurationsMs);
-  if (!recentMedian) {
-    return {
-      settleMs: PRACTICE_CONFIG.settleMs,
-      noteSilenceMs: PRACTICE_CONFIG.noteSilenceMs,
-    };
-  }
-
-  return {
-    settleMs: clampNumber(
-      Math.round(recentMedian * ADAPTIVE_TIMING_CONFIG.settleFactor),
-      ADAPTIVE_TIMING_CONFIG.minSettleMs,
-      ADAPTIVE_TIMING_CONFIG.maxSettleMs
-    ),
-    noteSilenceMs: clampNumber(
-      Math.round(recentMedian * ADAPTIVE_TIMING_CONFIG.silenceFactor),
-      ADAPTIVE_TIMING_CONFIG.minSilenceMs,
-      ADAPTIVE_TIMING_CONFIG.maxSilenceMs
-    ),
-  };
-}
-
-function rememberCountedDuration(durationMs) {
-  recentCountedDurationsMs.push(durationMs);
-  if (recentCountedDurationsMs.length > ADAPTIVE_TIMING_CONFIG.historySize) {
-    recentCountedDurationsMs.shift();
-  }
-}
-
-function recordPracticeSample(feedback, now) {
-  if (!practiceModeEnabled) {
-    return;
-  }
-
-  const activeTiming = getActiveTiming();
-
-  if (!currentPracticeNote) {
-    updatePendingPracticeNote(feedback, now);
-    if (pendingPracticeNote && now - pendingPracticeNote.firstSeenAt >= activeTiming.settleMs) {
-      currentPracticeNote = createPracticeNoteFromPending(pendingPracticeNote);
-      pendingPracticeNote = null;
-      pendingChangeMidi = null;
-      pitchChangeCounter = 0;
-    }
-    return;
-  }
-
-  const noteDelta = Math.abs(feedback.roundedMidi - currentPracticeNote.midi);
-  if (noteDelta < PRACTICE_CONFIG.noteChangeSemitones) {
-    pendingPracticeNote = null;
-    pendingChangeMidi = null;
-    pitchChangeCounter = 0;
-    currentPracticeNote.totalSamples += 1;
-    if (feedback.inTune) {
-      currentPracticeNote.inTuneSamples += 1;
-    } else {
-      currentPracticeNote.outOfTuneSeen = true;
-    }
-    currentPracticeNote.lastSeenAt = now;
-    return;
-  }
-
-  if (pendingChangeMidi !== feedback.roundedMidi) {
-    pendingChangeMidi = feedback.roundedMidi;
-    pitchChangeCounter = 1;
-    pendingPracticeNote = null;
-    return;
-  }
-
-  pitchChangeCounter += 1;
-  if (pitchChangeCounter < PRACTICE_CONFIG.pitchConfirmationFrames) {
-    return;
-  }
-
-  updatePendingPracticeNote(feedback, now);
-  if (pendingPracticeNote && now - pendingPracticeNote.firstSeenAt >= activeTiming.settleMs) {
-    finalizeCurrentPracticeNote();
-    currentPracticeNote = createPracticeNoteFromPending(pendingPracticeNote);
-    pendingPracticeNote = null;
-    pendingChangeMidi = null;
-    pitchChangeCounter = 0;
-  }
-}
-
-function updatePendingPracticeNote(feedback, now) {
-  if (!pendingPracticeNote || pendingPracticeNote.midi !== feedback.roundedMidi) {
-    pendingPracticeNote = {
-      midi: feedback.roundedMidi,
-      totalSamples: 1,
-      inTuneSamples: feedback.inTune ? 1 : 0,
-      outOfTuneSeen: !feedback.inTune,
-      firstSeenAt: now,
-      lastSeenAt: now,
-    };
-    return;
-  }
-
-  pendingPracticeNote.totalSamples += 1;
-  if (feedback.inTune) {
-    pendingPracticeNote.inTuneSamples += 1;
-  } else {
-    pendingPracticeNote.outOfTuneSeen = true;
-  }
-  pendingPracticeNote.lastSeenAt = now;
-}
-
-function createPracticeNoteFromPending(pending) {
-  return {
-    midi: pending.midi,
-    totalSamples: pending.totalSamples,
-    inTuneSamples: pending.inTuneSamples,
-    outOfTuneSeen: pending.outOfTuneSeen,
-    firstSeenAt: pending.firstSeenAt,
-    lastSeenAt: pending.lastSeenAt,
-  };
-}
-
-function maybeFinalizePracticeNoteBySilence(now) {
-  if (!practiceModeEnabled) {
-    return;
-  }
-
-  const activeTiming = getActiveTiming();
-
-  if (pendingPracticeNote && now - pendingPracticeNote.lastSeenAt >= activeTiming.noteSilenceMs) {
-    pendingPracticeNote = null;
-    pendingChangeMidi = null;
-    pitchChangeCounter = 0;
-  }
-
-  if (!currentPracticeNote) {
-    return;
-  }
-
-  if (now - currentPracticeNote.lastSeenAt >= activeTiming.noteSilenceMs) {
-    finalizeCurrentPracticeNote();
-  }
-}
-
-function finalizeCurrentPracticeNote() {
-  if (!currentPracticeNote) {
-    return;
-  }
-
-  const durationMs = currentPracticeNote.lastSeenAt - currentPracticeNote.firstSeenAt;
-  const activeTiming = getActiveTiming();
-  const minimumCountedDurationMs = activeTiming.settleMs;
-
-  if (durationMs >= minimumCountedDurationMs) {
-    const ratio = currentPracticeNote.inTuneSamples / currentPracticeNote.totalSamples;
-    const passed = ratio >= PRACTICE_CONFIG.notePassRatio && !currentPracticeNote.outOfTuneSeen;
-    practiceResults.push(passed);
-    rememberCountedDuration(durationMs);
-  }
-
-  currentPracticeNote = null;
-  pendingChangeMidi = null;
-  pitchChangeCounter = 0;
 }
 
 function getSmoothedRms(currentRms) {
