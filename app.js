@@ -4,16 +4,15 @@ const AUDIO_CONFIG = {
   maxFrequency: 1100,
   noiseGate: 0.012,
   noiseGateSmoothingAlpha: 0.18,
-  pitchHysteresisHz: 25,
 };
 
 const DIFFICULTY_MULTIPLIER = 2;
 const DIFFICULTY_TOLERANCE = {
-  "easy-1": 30,
-  "easy-2": 26,
-  "easy-3": 22,
-  "easy-4": 18,
-  "easy-5": 14,
+  "easy-1": 15,
+  "easy-2": 13,
+  "easy-3": 11,
+  "easy-4": 9,
+  "easy-5": 7,
   "medium-1": 12,
   "medium-2": 10,
   "medium-3": 8,
@@ -47,33 +46,11 @@ const DIFFICULTY_LABEL_PREFIX = {
 const IN_TUNE_COLOR = "#58d67b";
 const OUT_OF_TUNE_COLOR = "#e14b4b";
 
-// closeness: 0 = very out of tune, 1 = just outside tolerance
-// Color varies through reds: stays clearly out-of-tune (not green)
-// isSharp: true for sharp (red toward warm), false for flat (red toward cool)
-function getOutOfTuneColor(closeness, isSharp) {
-  // Start: red #e14b4b
-  // Sharp end: warm red-orange #ff5555
-  // Flat end: cool red-purple #c44488
-  const t = closeness; // 0=very out of tune, 1=just outside tolerance
-  
-  if (isSharp) {
-    // Warm: red #e14b4b → light red-orange #ff5555
-    return `rgb(${Math.round(225 + 30 * t)}, ${Math.round(75 + 5 * t)}, ${Math.round(75 + 5 * t)})`;
-  } else {
-    // Cool: red #e14b4b → red-purple #c44488
-    return `rgb(${Math.round(225 - 20 * t)}, ${Math.round(75 - 10 * t)}, ${Math.round(75 + 20 * t)})`;
-  }
-}
-
-const TUNING_JUDGMENT_CONFIG = {
-  // How far pitch must move before we consider it a different note attempt.
-  stateChangeDelayMs: 60,
-};
-
 const SMOOTHING_CONFIG = {
-  alphaStable: 0.8,
-  alphaTransition: 0.85,
+  alphaStable: 0.95,
+  alphaTransition: 0.95,
   transitionSemitones: 0.5,
+  averageWindowMs: 250,
 };
 
 
@@ -88,6 +65,8 @@ const noteDisplay = document.getElementById("noteDisplay");
 const freqDisplay = document.getElementById("freqDisplay");
 const sideTuningIndicator = document.getElementById("sideTuningIndicator");
 const sideTuningFill = document.getElementById("sideTuningFill");
+const sideTuningNotchLeft = document.getElementById("sideTuningNotchLeft");
+const sideTuningNotchRight = document.getElementById("sideTuningNotchRight");
 
 let audioContext;
 let analyser;
@@ -95,17 +74,41 @@ let source;
 let timeDomainBuffer;
 let animationFrameId;
 let smoothedMidi = null;
-let lockedMidi = null;
-let lastDetectedHz = null;
-let stabilizedTuningState = null;
-let pendingTuningState = null;
-let pendingTuningSinceMs = 0;
 let smoothedRms = 0;
+let pitchHistory = [];
 
 initializeDifficultyLabels();
 
+function updateToleranceNotches() {
+  const tolerance = getToleranceForDifficulty(difficultySelect.value);
+  // Map tolerance (cents) to slider position
+  // Slider extends ±46% from center for 50 cents
+  const notchOffset = (tolerance / 50) * 46;
+  const leftPercent = 50 - notchOffset;
+  const rightPercent = 50 + notchOffset;
+  
+  sideTuningNotchLeft.style.left = `${leftPercent}%`;
+  sideTuningNotchRight.style.left = `${rightPercent}%`;
+}
+
+updateToleranceNotches();
+difficultySelect.addEventListener("change", updateToleranceNotches);
+
 startButton.addEventListener("click", async () => {
   if (audioContext) {
+    // Check if stream is still active; if not, reset
+    if (!source || source.mediaStream.active === false) {
+      audioContext = null;
+      source = null;
+      analyser = null;
+      smoothedMidi = null;
+      smoothedRms = 0;
+      pitchHistory = [];
+      startButton.textContent = "Start Microphone";
+      startButton.disabled = false;
+      startButton.style.opacity = "1";
+      return;
+    }
     return;
   }
   try {
@@ -144,14 +147,24 @@ startButton.addEventListener("click", async () => {
     source.connect(analyser);
 
     timeDomainBuffer = new Float32Array(analyser.fftSize);
+    smoothedMidi = null;
+    smoothedRms = 0;
+    pitchHistory = [];
 
     startButton.textContent = "Microphone Active";
     startButton.disabled = true;
     startButton.style.opacity = "0.7";
 
+    setIdleFeedback("Listening...");
     runPitchLoop();
   } catch (error) {
     tuneStatus.textContent = "Microphone permission denied or unavailable";
+    audioContext = null;
+    source = null;
+    analyser = null;
+    startButton.textContent = "Start Microphone";
+    startButton.disabled = false;
+    startButton.style.opacity = "1";
     console.error(error);
   }
 });
@@ -162,30 +175,15 @@ function runPitchLoop() {
   const rms = getSmoothedRms(calculateRMS(timeDomainBuffer));
   const gate = AUDIO_CONFIG.noiseGate;
 
-  if (rms < gate) {
-    // Below noise gate: hold the last locked note, or show idle if no lock yet
-    if (lockedMidi === null) {
-      setIdleFeedback("Listening...");
-    } else if (lastDetectedHz !== null) {
-      // Use last detected pitch for real-time feedback, but locked MIDI for note name
-      renderPitchFeedback(lastDetectedHz, lockedMidi);
-    }
-  } else {
+  if (rms >= gate) {
     const pitch = detectPitchAutocorrelation(timeDomainBuffer, audioContext.sampleRate);
     if (pitch) {
       const smoothedFrequency = getSmoothedFrequency(pitch);
-      lastDetectedHz = smoothedFrequency;
-      const currentMidi = frequencyToMidi(smoothedFrequency);
-      
-      // Always update the locked pitch to current note (no hysteresis)
-      // Only "hold" happens when below noise gate
-      lockedMidi = Math.round(currentMidi);
-      
-      renderPitchFeedback(smoothedFrequency, lockedMidi);
-    } else if (lockedMidi === null) {
-      setIdleFeedback("Listening...");
+      const averagedFrequency = getWindowAveragedFrequency(smoothedFrequency, performance.now());
+      renderPitchFeedback(averagedFrequency);
     }
   }
+  // If rms is below gate or no pitch detected, hold the last pitch display
 
   animationFrameId = requestAnimationFrame(runPitchLoop);
 }
@@ -197,98 +195,37 @@ function setIdleFeedback(statusText) {
   freqDisplay.textContent = "-- Hz";
   feedbackCard.style.background = "#f8faf7";
   sideTuningIndicator.classList.add("hidden");
-  resetTuningStateStabilizer();
 }
 
-function renderPitchFeedback(frequency, lockedMidi) {
-  const now = performance.now();
-  const targetFrequency = midiToFrequency(lockedMidi);
+function renderPitchFeedback(frequency) {
+  const midi = frequencyToMidi(frequency);
+  const roundedMidi = Math.round(midi);
+  const targetFrequency = midiToFrequency(roundedMidi);
   const cents = 1200 * Math.log2(frequency / targetFrequency);
 
   const tolerance = getToleranceForDifficulty(difficultySelect.value);
   const absCents = Math.abs(cents);
-  const rawInTune = absCents <= tolerance;
-  const stabilizedInTune = getStabilizedInTune(rawInTune, now);
+  const inTune = absCents <= tolerance;
 
-  let statusText = "In tune";
-  let cardBackground;
+  // Set card background: green if in tune, red if out
+  feedbackCard.style.background = inTune ? IN_TUNE_COLOR : OUT_OF_TUNE_COLOR;
 
-  // t=1 → very out of tune  (tiny sliver at edge, red)
-  // t=0 → just outside tolerance (color fills almost entire card, but still red family)
-  const over = Math.min(Math.max(absCents - tolerance, 0), 50);
-  const t = over / 50;
-  const closeness = 1 - t;
-  const isSharp = cents > 0;
+  // Set status text
+  tuneStatus.textContent = inTune ? "In tune" : (cents > 0 ? "Sharp" : "Flat");
 
-  if (stabilizedInTune) {
-    statusText = "In tune";
-    cardBackground = IN_TUNE_COLOR;
-  } else if (isSharp) {
-    statusText = "Sharp";
-    const col = getOutOfTuneColor(closeness, true);
-    // white region shrinks from 90% → 10% as you approach tolerance
-    const stop = Math.round(10 + 80 * t);
-    cardBackground = `linear-gradient(to right, #f8faf7 ${stop}%, ${col} 100%)`;
-  } else {
-    statusText = "Flat";
-    const col = getOutOfTuneColor(closeness, false);
-    // color region grows from 10% → 90% as you approach tolerance
-    const stop = Math.round(90 - 80 * t);
-    cardBackground = `linear-gradient(to right, ${col} 0%, #f8faf7 ${stop}%)`;
-  }
-
-  tuneStatus.textContent = statusText;
+  // Update frequency displays
   centsDisplay.textContent = `${cents >= 0 ? "+" : ""}${cents.toFixed(1)} cents`;
-  noteDisplay.textContent = midiToNoteName(lockedMidi);
+  noteDisplay.textContent = midiToNoteName(roundedMidi);
   freqDisplay.textContent = `${frequency.toFixed(2)} Hz`;
-  feedbackCard.style.background = cardBackground;
 
-  if (stabilizedInTune) {
-    sideTuningIndicator.classList.add("hidden");
-  } else {
-    const overTolerance = absCents - tolerance;
-    const severity = Math.min(1, overTolerance / 40);
-    const direction = cents > 0 ? 1 : -1;
-    const offsetPercent = severity * 46;
-    const fillPosition = 50 + direction * offsetPercent;
+  // Update slider position from actual cents so it matches status/color logic.
+  // 0 cents -> center, +/-50 cents -> about +/-46% from center.
+  const rawPosition = 50 + (cents / 50) * 46;
+  const fillPosition = Math.max(4, Math.min(96, rawPosition));
 
-    sideTuningIndicator.classList.remove("hidden");
-    sideTuningFill.style.left = `${fillPosition}%`;
-    sideTuningFill.style.backgroundColor = getOutOfTuneColor(closeness, isSharp);
-  }
-}
-
-function getStabilizedInTune(rawInTune, now) {
-  if (stabilizedTuningState === null) {
-    stabilizedTuningState = true;
-    pendingTuningState = rawInTune ? null : false;
-    pendingTuningSinceMs = now;
-    return true;
-  }
-
-  if (rawInTune === stabilizedTuningState) {
-    pendingTuningState = null;
-    return stabilizedTuningState;
-  }
-
-  if (pendingTuningState !== rawInTune) {
-    pendingTuningState = rawInTune;
-    pendingTuningSinceMs = now;
-    return stabilizedTuningState;
-  }
-
-  if (now - pendingTuningSinceMs >= TUNING_JUDGMENT_CONFIG.stateChangeDelayMs) {
-    stabilizedTuningState = rawInTune;
-    pendingTuningState = null;
-  }
-
-  return stabilizedTuningState;
-}
-
-function resetTuningStateStabilizer() {
-  stabilizedTuningState = null;
-  pendingTuningState = null;
-  pendingTuningSinceMs = 0;
+  sideTuningIndicator.classList.remove("hidden");
+  sideTuningFill.style.left = `${fillPosition}%`;
+  sideTuningFill.style.backgroundColor = inTune ? IN_TUNE_COLOR : OUT_OF_TUNE_COLOR;
 }
 
 function getToleranceForDifficulty(difficultyKey) {
@@ -340,6 +277,28 @@ function getSmoothedFrequency(rawFrequency) {
 
   smoothedMidi += delta * alpha;
   return midiToFrequency(smoothedMidi);
+}
+
+function getWindowAveragedFrequency(currentFrequency, nowMs) {
+  const cutoffMs = nowMs - SMOOTHING_CONFIG.averageWindowMs;
+  const currentMidi = frequencyToMidi(currentFrequency);
+
+  pitchHistory.push({ timeMs: nowMs, midi: currentMidi });
+
+  while (pitchHistory.length > 0 && pitchHistory[0].timeMs < cutoffMs) {
+    pitchHistory.shift();
+  }
+
+  if (pitchHistory.length === 0) {
+    return currentFrequency;
+  }
+
+  let sumMidi = 0;
+  for (let i = 0; i < pitchHistory.length; i += 1) {
+    sumMidi += pitchHistory[i].midi;
+  }
+
+  return midiToFrequency(sumMidi / pitchHistory.length);
 }
 
 function calculateRMS(buffer) {
@@ -415,22 +374,6 @@ function midiToNoteName(midi) {
   const index = ((midi % 12) + 12) % 12;
   const octave = Math.floor(midi / 12) - 1;
   return `${notes[index]}${octave}`;
-}
-
-function shadeOrange(absCents, tolerance) {
-  const over = Math.max(0, absCents - tolerance);
-  const ratio = Math.min(1, over / 40);
-  const saturation = 70 + ratio * 20;
-  const lightness = 86 - ratio * 40;
-  return `hsl(30, ${saturation}%, ${lightness}%)`;
-}
-
-function shadeBlue(absCents, tolerance) {
-  const over = Math.max(0, absCents - tolerance);
-  const ratio = Math.min(1, over / 40);
-  const saturation = 62 + ratio * 25;
-  const lightness = 88 - ratio * 40;
-  return `hsl(208, ${saturation}%, ${lightness}%)`;
 }
 
 window.addEventListener("beforeunload", () => {

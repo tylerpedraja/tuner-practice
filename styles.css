@@ -152,6 +152,22 @@ select {
   transition: none;
 }
 
+.side-indicator-notch {
+  position: absolute;
+  width: 1px;
+  height: 16px;
+  background: rgba(16, 34, 26, 0.4);
+  top: -3px;
+}
+
+.side-indicator-notch.left {
+  left: 0;
+}
+
+.side-indicator-notch.right {
+  right: 0;
+}
+
 .practice-status {
   margin: 0 0 8px;
   color: var(--muted);
